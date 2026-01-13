@@ -7,14 +7,25 @@ import { PolymarketMarket, ParsedOutcome } from './types';
  */
 export function parseMarketOutcomes(market: PolymarketMarket): ParsedOutcome[] {
   try {
+    // Check if outcomes exists and is not "undefined" string
+    if (!market.outcomes || market.outcomes === 'undefined' || market.outcomes === 'null') {
+      console.warn('Market missing outcomes:', market.question);
+      return [];
+    }
+
     const outcomes: string[] = JSON.parse(market.outcomes);
-    const prices: string[] = JSON.parse(market.outcomePrices);
-    const tokenIds = market.clobTokenIds;
+    const prices: string[] = JSON.parse(market.outcomePrices || '[]');
+    const tokenIds = market.clobTokenIds || [];
+
+    // Validate we have data
+    if (!outcomes || outcomes.length === 0) {
+      return [];
+    }
 
     return outcomes.map((name, index) => ({
       name,
-      price: parseFloat(prices[index]),
-      tokenId: tokenIds[index],
+      price: parseFloat(prices[index] || '0'),
+      tokenId: tokenIds[index] || '',
     }));
   } catch (error) {
     console.error('Error parsing market outcomes:', error);

@@ -7,23 +7,40 @@ import { PolymarketEvent } from '@/lib/types';
 import { MarketCard } from './MarketCard';
 import { isUserEligible, getUserLocation } from '@/lib/geoblock';
 
+type Category = 'all' | 'chess' | 'crypto' | 'politics' | 'sports' | 'ai';
+
 export function MarketBrowser() {
-  const [events, setEvents] = useState<PolymarketEvent[]>([]);
+  const [allEvents, setAllEvents] = useState<PolymarketEvent[]>([]);
+  const [filteredEvents, setFilteredEvents] = useState<PolymarketEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedTag, setSelectedTag] = useState<string>('');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [activeCategory, setActiveCategory] = useState<Category>('chess');
   const [geoblocked, setGeoblocked] = useState<boolean | null>(null);
   const [userLocation, setUserLocation] = useState<{ country: string; region: string } | null>(null);
 
+  // Chess event slugs to always fetch
+  const CHESS_EVENT_SLUGS = [
+    'speed-chess-championship-20252026-winner',
+    '2026-fide-candidates-tournament-qualifiers'
+  ];
+
+  // Category keywords for filtering
+  const CATEGORY_KEYWORDS = {
+    chess: ['chess', 'carlsen', 'nakamura', 'fide', 'grandmaster'],
+    crypto: ['bitcoin', 'btc', 'ethereum', 'eth', 'crypto', 'cryptocurrency', 'solana', 'dogecoin', 'blockchain'],
+    politics: ['trump', 'biden', 'election', 'president', 'congress', 'senate', '政治'],
+    sports: ['nba', 'nfl', 'mlb', 'soccer', 'basketball', 'football', 'hockey'],
+    ai: ['ai', 'artificial intelligence', 'openai', 'gpt', 'chatgpt', 'deepmind', 'claude'],
+  };
+
   useEffect(() => {
-    // Check geoblock status on mount
     checkGeolocation();
+    fetchAllMarkets();
   }, []);
 
   useEffect(() => {
-    fetchMarkets();
-  }, [selectedTag]);
+    filterEventsByCategory();
+  }, [activeCategory, allEvents]);
 
   const checkGeolocation = async () => {
     try {
@@ -36,24 +53,51 @@ export function MarketBrowser() {
     }
   };
 
-  const fetchMarkets = async () => {
+  const fetchAllMarkets = async () => {
     try {
       setLoading(true);
       setError(null);
 
-      const params = new URLSearchParams({ limit: '20' });
-      if (selectedTag) {
-        params.append('tag_id', selectedTag);
+      const fetchedEvents: PolymarketEvent[] = [];
+
+      // 1. Fetch specific chess events by slug
+      for (const slug of CHESS_EVENT_SLUGS) {
+        try {
+          const response = await fetch(`/api/markets?slug=${slug}`);
+          if (response.ok) {
+            const events = await response.json();
+            if (events && events.length > 0) {
+              fetchedEvents.push(events[0]);
+              console.log(`✅ Fetched chess event: ${events[0].title}`);
+            }
+          }
+        } catch (err) {
+          console.error(`Error fetching ${slug}:`, err);
+        }
       }
 
-      const response = await fetch(`/api/markets?${params.toString()}`);
+      // 2. Fetch 20 general active events
+      try {
+        const response = await fetch('/api/markets?limit=20');
+        if (response.ok) {
+          const generalEvents = await response.json();
+          
+          // Add events that aren't already in our list (avoid duplicates)
+          const existingIds = new Set(fetchedEvents.map(e => e.id));
+          generalEvents.forEach((event: PolymarketEvent) => {
+            if (!existingIds.has(event.id)) {
+              fetchedEvents.push(event);
+            }
+          });
+          
+          console.log(`✅ Fetched ${generalEvents.length} general events`);
+        }
+      } catch (err) {
+        console.error('Error fetching general events:', err);
+      }
       
-      if (!response.ok) {
-        throw new Error('Failed to fetch markets');
-      }
-
-      const data = await response.json();
-      setEvents(data);
+      console.log('Total events loaded:', fetchedEvents.length);
+      setAllEvents(fetchedEvents);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'An error occurred');
     } finally {
@@ -61,18 +105,49 @@ export function MarketBrowser() {
     }
   };
 
-  // Filter events by search query
-  const filteredEvents = events.filter(event => {
-    if (!searchQuery) return true;
+  const filterEventsByCategory = () => {
+    if (activeCategory === 'all') {
+      setFilteredEvents(allEvents);
+      return;
+    }
+
+    const keywords = CATEGORY_KEYWORDS[activeCategory];
     
-    const query = searchQuery.toLowerCase();
-    const titleMatch = event.title.toLowerCase().includes(query);
-    const marketMatch = event.markets.some(m => 
-      m.question.toLowerCase().includes(query)
-    );
-    
-    return titleMatch || marketMatch;
-  });
+    const filtered = allEvents.filter(event => {
+      const eventText = `${event.title} ${event.description || ''}`.toLowerCase();
+      const hasKeywordInEvent = keywords.some(keyword => eventText.includes(keyword.toLowerCase()));
+      
+      const hasKeywordInMarket = event.markets?.some(m => {
+        const marketText = m.question?.toLowerCase() || '';
+        return keywords.some(keyword => marketText.includes(keyword.toLowerCase()));
+      });
+      
+      return hasKeywordInEvent || hasKeywordInMarket;
+    });
+
+    setFilteredEvents(filtered);
+  };
+
+  // Count renderable markets
+  const renderableMarkets = filteredEvents.reduce((count, event) => {
+    const validMarkets = event.markets?.filter(m => 
+      m.clobTokenIds && 
+      Array.isArray(m.clobTokenIds) && 
+      m.clobTokenIds.length > 0 &&
+      m.outcomes &&
+      m.outcomes !== 'undefined'
+    ) || [];
+    return count + validMarkets.length;
+  }, 0);
+
+  const categories = [
+    { id: 'all' as Category, label: 'All Markets', emoji: '🌐' },
+    { id: 'chess' as Category, label: 'Chess', emoji: '♟️' },
+    { id: 'crypto' as Category, label: 'Crypto', emoji: '₿' },
+    { id: 'politics' as Category, label: 'Politics', emoji: '🏛️' },
+    { id: 'sports' as Category, label: 'Sports', emoji: '⚽' },
+    { id: 'ai' as Category, label: 'AI', emoji: '🤖' },
+  ];
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -83,6 +158,10 @@ export function MarketBrowser() {
         </h1>
         <p className="text-gray-600">
           Live prediction markets powered by Polymarket
+        </p>
+        <p className="text-sm text-gray-500 mt-2">
+          <strong>Demo:</strong> Click category buttons to filter markets. 
+          This shows how you can customize your site for any niche.
         </p>
         {userLocation && (
           <p className="text-sm text-gray-500 mt-1">
@@ -110,38 +189,35 @@ export function MarketBrowser() {
         </div>
       )}
 
-      {/* Filters */}
-      <div className="mb-6 space-y-4">
-        <div className="flex gap-4">
-          <input
-            type="text"
-            placeholder="Search markets..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
-          <button
-            onClick={fetchMarkets}
-            className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-          >
-            Refresh
-          </button>
-        </div>
-
-        {/* Tag filters - expandable in production */}
+      {/* Category Filter Buttons */}
+      <div className="mb-6">
         <div className="flex gap-2 flex-wrap">
-          <button
-            onClick={() => setSelectedTag('')}
-            className={`px-4 py-2 rounded-lg transition-colors ${
-              selectedTag === '' 
-                ? 'bg-blue-600 text-white' 
-                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-            }`}
-          >
-            All Markets
-          </button>
-          {/* Add more tag buttons as needed */}
+          {categories.map(category => (
+            <button
+              key={category.id}
+              onClick={() => setActiveCategory(category.id)}
+              className={`px-4 py-2 rounded-lg transition-colors ${
+                activeCategory === category.id
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+              }`}
+            >
+              <span className="mr-2">{category.emoji}</span>
+              {category.label}
+            </button>
+          ))}
         </div>
+      </div>
+
+      {/* Refresh Button */}
+      <div className="mb-6">
+        <button
+          onClick={fetchAllMarkets}
+          disabled={loading}
+          className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:bg-gray-400"
+        >
+          {loading ? 'Loading...' : 'Refresh Markets'}
+        </button>
       </div>
 
       {/* Loading State */}
@@ -163,29 +239,60 @@ export function MarketBrowser() {
       {!loading && !error && (
         <>
           <div className="mb-4 text-sm text-gray-600">
-            Showing {filteredEvents.length} event{filteredEvents.length !== 1 ? 's' : ''}
+            Showing {filteredEvents.length} event{filteredEvents.length !== 1 ? 's' : ''} 
+            {renderableMarkets > 0 && (
+              <span> with {renderableMarkets} tradable market{renderableMarkets !== 1 ? 's' : ''}</span>
+            )}
+            <span className="text-gray-400 ml-2">
+              (from {allEvents.length} total loaded)
+            </span>
           </div>
           
-          <div className="space-y-6">
-            {filteredEvents.map(event => (
-              <div key={event.id} className="space-y-4">
-                {event.markets.map(market => (
-                  <MarketCard
-                    key={market.id}
-                    market={market}
-                    onClick={() => {
-                      console.log('Clicked market:', market.question);
-                      // Will add modal functionality next
-                    }}
-                  />
-                ))}
-              </div>
-            ))}
-          </div>
-
-          {filteredEvents.length === 0 && (
-            <div className="text-center py-12">
-              <p className="text-gray-600">No markets found matching your search.</p>
+          {filteredEvents.length > 0 ? (
+            <div className="space-y-6">
+              {filteredEvents.map(event => (
+                <div key={event.id} className="space-y-4">
+                  <div className="bg-gray-50 p-4 rounded-lg border border-gray-200">
+                    <h2 className="text-xl font-semibold text-gray-800 mb-2">
+                      {event.title}
+                    </h2>
+                    {event.description && (
+                      <p className="text-sm text-gray-600 mb-3">{event.description}</p>
+                    )}
+                    {event.slug && (
+                      <a 
+                        href={`https://polymarket.com/event/${event.slug}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-sm text-blue-600 hover:text-blue-800 inline-block"
+                      >
+                        View on Polymarket →
+                      </a>
+                    )}
+                  </div>
+                  {event.markets?.map(market => (
+                    <MarketCard key={market.id} market={market} />
+                  ))}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="text-center py-12 bg-gray-50 rounded-lg border-2 border-dashed border-gray-300">
+              <span className="text-6xl mb-4 block">
+                {categories.find(c => c.id === activeCategory)?.emoji || '🌐'}
+              </span>
+              <p className="text-gray-700 mb-2 text-lg font-medium">
+                No {activeCategory} markets found
+              </p>
+              <p className="text-sm text-gray-500 mb-4">
+                Try selecting a different category or refresh markets
+              </p>
+              <button
+                onClick={() => setActiveCategory('all')}
+                className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+              >
+                Show All Markets
+              </button>
             </div>
           )}
         </>
